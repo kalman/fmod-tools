@@ -154,6 +154,7 @@ def build_parameters(project_path: Path) -> list[Parameter]:
 
     preset_dir = project_path.parent / "Metadata" / "ParameterPreset"
     presets = []
+    property_names = set()
     properties_by_id = {}
 
     for xml_path in sorted(preset_dir.glob("*.xml")):
@@ -168,7 +169,12 @@ def build_parameters(project_path: Path) -> list[Parameter]:
             if obj.get("class") == "ParameterPreset":
                 dest = obj.find("relationship[@name='parameter']/destination")
                 if dest is not None and dest.text:
-                    presets.append((properties["name"][0], obj.get("id"), dest.text.strip()))
+                    property_name = properties["name"][0]
+                    if property_name in property_names:
+                        print(f"error: multiple \"{property_name}\" parameters found, but names must all be unique even if they're in different directories")
+                        return []
+                    property_names.add(property_name)
+                    presets.append((property_name, obj.get("id"), dest.text.strip()))
 
     return [Parameter(dest_id, name, {**properties_by_id[preset_id], **properties_by_id[dest_id]}) for name, preset_id, dest_id in presets]
 
@@ -287,7 +293,7 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
         return argument
 
     printer.comment(f"Generated from {fmod_project.name} by {Path(__file__).name} (https://github.com/kalman/fmod-tools) with arguments:")
-    printer.comment("    " + " ".join(escape_argument(arg) for arg in sys.argv[1:]))
+    printer.comment(" ".join(escape_argument(arg) for arg in sys.argv[1:]))
     printer.blank_line()
     printer.line("using FMOD.Studio;")
     printer.blank_line()
@@ -316,7 +322,8 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
         printer.line("/// <summary>")
         printer.line(f"/// <p>{p.name}</p>")
         if p.has_note():
-            printer.line(f"/// <p>{p.note()}</p>")
+            note_comment = '<br/>'.join(p.note().splitlines())
+            printer.line(f"/// <p>{note_comment}</p>")
         if p.is_global():
             printer.line(f"/// Scope: Global<br/>")
         printer.line(f"/// Type: {p.value_type()}<br/>")
@@ -356,16 +363,17 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
             print("error: extension format is " + EXTENSION_FORMAT)
             return ""
 
-        extension_class, extension_method = extension.split(".", 1)
+        extension_class, extension_method = extension.rsplit(".", 1)
 
         if not ("$" in extension_method):
             print("error: extension format is " + EXTENSION_FORMAT)
             return ""
 
         extension_self_method, extension_gen_method_pattern = extension_method.split("$")
+        static_extension_classname = extension_class.rsplit(".", 1)[-1]
 
         printer.blank_line()
-        printer.block_start(f"public static class {extension_class}ParameterExtensions")
+        printer.block_start(f"public static class {static_extension_classname}ParameterExtensions")
 
         for i, p in enumerate(labeled_parameters):
             if i > 0:
