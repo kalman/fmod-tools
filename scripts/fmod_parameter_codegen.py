@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import ctypes
 import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
@@ -284,7 +285,7 @@ def parameter_id_from_guid(guid: str) -> tuple[int, int]:
     return data1, data2
 
 
-def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: str, namespace: str, debug: bool, extensions: str) -> str:
+def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: str, namespace: str, extensions: str) -> str:
     printer = CppPrinter()
 
     def escape_argument(argument):
@@ -295,6 +296,7 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
     printer.comment(f"Generated from {fmod_project.name} by {Path(__file__).name} (https://github.com/kalman/fmod-tools) with arguments:")
     printer.comment(" ".join(escape_argument(arg) for arg in sys.argv[1:]))
     printer.blank_line()
+    printer.line("using UnityEngine;")
     printer.line("using FMOD.Studio;")
     printer.blank_line()
 
@@ -312,8 +314,8 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
             printer.blank_line()
 
         printer.block_start("public enum " + p.value_type())
-        for label in p.get_list_value("enumerationLabels"):
-            printer.comma_line(variable_name(label))
+        for j, label in enumerate(p.get_list_value("enumerationLabels")):
+            printer.comma_line('%s = %s' % (variable_name(label), j))
         printer.block_end()
 
     # Generate PARAMETER_ID for every parameter
@@ -345,16 +347,41 @@ def generate_csharp(fmod_project: Path, parameters: list[Parameter], classname: 
         printer.line(f"public const {p.value_type()} {p.var_name()}MaxValue = {p.max_value(fmt_cpp=True)};")
         printer.line(f"public const {p.value_type()} {p.var_name()}InitialValue = {p.initial_value(fmt_cpp=True)};")
 
-    if debug:
+    generate_lookup = True
+    data1_values = set()
+    for p in parameters:
+        (data1, data2) = parameter_id_from_guid(p.parameter_id)
+        if data1 in data1_values:
+            print("Cannot generate a lookup table, multiple parameters share a data1 value")
+            generate_lookup = False
+            break
+        data1_values.add(data1)
+
+    if generate_lookup:
         printer.blank_line()
-        printer.line_no_indent("#if UNITY_EDITOR");
-        printer.block_start("public static string LookupParameterName(PARAMETER_ID pid)")
+        printer.line("/// <summary>")
+        printer.line("/// Every parameter, safely keyed by the GUID of the parameter. Very useful for Unity serialization.")
+        printer.line("/// Parameters can be safely renamed on the FMOD side without breaking serialization,")
+        printer.line("/// however, they can't be deleted and re-added, since this will change the GUID!")
+        printer.line("/// (note enum values are the data1 fields converted from uint to int, since enum values can't be uint.)")
+        printer.line("/// </summary>")
+        printer.block_start("public enum Parameter")
         for p in parameters:
             (data1, data2) = parameter_id_from_guid(p.parameter_id)
-            printer.line(f'if (pid.data1 == {data1} && pid.data2 == {data2}) return "{p.name}";')
-        printer.line('return "";')
+            data1_int = ctypes.c_int32(data1).value
+            printer.line(f"{p.var_name()} = {data1_int},")
         printer.block_end()
-        printer.line_no_indent("#endif")
+        printer.blank_line()
+        printer.block_start("public static PARAMETER_ID GetParameterID(Parameter parameter)")
+        printer.block_start("switch ((int)parameter)")
+        for p in parameters:
+            (data1, data2) = parameter_id_from_guid(p.parameter_id)
+            data1_int = ctypes.c_int32(data1).value
+            printer.line(f'case {data1_int}: return {p.var_name()};')
+        printer.block_end()
+        printer.line('Debug.LogWarning($"Can\'t find parameter {parameter}, was a parameter deleted? You\'ll need to fix the Unity serialization");')
+        printer.line('return default;')
+        printer.block_end()
 
     printer.block_end()
 
@@ -428,11 +455,6 @@ def main() -> int:
         help="Optional C# namespace"
     )
     parser.add_argument(
-        "--debug",
-        action='store_true',
-        help="Generate debug methods"
-    )
-    parser.add_argument(
         "-x", "--extension",
         type=str,
         action="append",
@@ -459,7 +481,7 @@ def main() -> int:
         print(f"error: failed to parse FMOD project metadata: {e}", file=sys.stderr)
         return 1
 
-    output_text = generate_csharp(fmod_project, parameters, args.classname, args.namespace, args.debug, args.extension)
+    output_text = generate_csharp(fmod_project, parameters, args.classname, args.namespace, args.extension)
 
     if not output_text:
         return 1
